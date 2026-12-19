@@ -199,7 +199,7 @@ Write-Host ''
 
 # --- 1) Signieren (optional, -SkipSign überspringen) ----------------------------
 # Hinweis claude2.md §1: Die Baseline-DLL ist bereits test-signiert
-# (CN="WDKTestCert jens"). Dieser Schritt signiert zusätzlich/erneut mit einem
+# (CN="WDKTestCert <user>"). Dieser Schritt signiert zusätzlich/erneut mit einem
 # eigenen Dev-Zertifikat und ist deshalb unkritisch wiederholbar.
 if (-not $SkipSign) {
   $certDir = Join-Path $root '.certs'

@@ -1,6 +1,6 @@
 # AMF Spike 1b — H.264 Hardware-Encoding Validierung (RX 6600, headless)
 
-Datum: 2026-12-18 · Host: Homelab (10.10.10.4) · Status: **Encoding funktioniert — aber 3 Treiber-Bugs gefunden**
+Datum: 2026-12-18 · Host: Dev-Maschine · Status: **Encoding funktioniert - aber 3 Treiber-Bugs gefunden**
 
 ## Dateien
 Nur der Quellcode ist im Repo; Binary und `.h264`-Dumps entstehen beim Bauen/Laufen
