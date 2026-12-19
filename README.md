@@ -32,6 +32,16 @@ dummy plug or extra hardware. From there the idea grew into putting the whole
 streaming server, H.264 encoding, and HTTPS/WebSocket stack directly into a
 small IddCx driver and viewing the result in the browser on the tablet.
 
+## Screenshots
+
+The virtual monitor appears in Windows display settings like a normal display
+and can be extended to it. The browser client streams the monitor live over
+WSS with WebCodecs; the HUD shows the actual encoder resolution.
+
+| Windows display settings | Browser client (WebCodecs) |
+|--------------------------|-----------------------------|
+| ![Virtual monitor in Windows display settings](docs/images/virtual-display-settings.png) | ![Browser client streaming the virtual monitor](docs/images/client-live.png) |
+
 ## Features
 
 - Virtual monitor with configurable modes from `option.txt`
