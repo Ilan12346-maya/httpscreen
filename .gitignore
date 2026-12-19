@@ -1,0 +1,45 @@
+# Runtime / build artifacts
+node_modules/
+.vs/
+.vscode/
+.idea/
+*.suo
+*.user
+*.VC.db
+*.VC.opendb
+ipch/
+driver/**/x64/
+driver/**/ARM64/
+driver/**/Debug/
+driver/**/Release/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.exe
+*.sys
+*.dll
+
+# Local logs and scratch files
+.scratch/
+.certs/
+.devserver.*
+.tmp-*
+*.log
+install-log.txt
+uninstall-log.txt
+*.h264
+*.hevc
+
+# Certificates and private keys - never commit
+config/certs/
+*.pfx
+*.key
+*.cer
+*.cat
+
+# OS / editor files
+Thumbs.db
+desktop.ini
+.DS_Store

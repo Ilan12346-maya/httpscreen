@@ -1,0 +1,881 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>httpscreen</title>
+<!-- PWA: installierbar (Android: "Zum Startbildschirm", iOS: Teilen -> "Zum Home-Bildschirm") -->
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0b0d10">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="httpscreen">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0d10;
+    --fg: #e8ecf1;
+    --dim: #8b95a1;
+    --line: rgba(255, 255, 255, .08);
+    --ok: #3ddc84;
+    --warn: #ffb020;
+    --err: #ff5d5d;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font: 14px/1.45 system-ui, "Segoe UI", sans-serif; overflow: hidden;
+  }
+
+  #stage { position: fixed; inset: 0; overflow: auto; display: flex; background: #000; }
+  #screen { margin: auto; width: 100%; height: 100%; object-fit: contain; display: block; background: #000; transform: translateZ(0); }
+  body.stretch #screen { object-fit: fill; }
+  body.actual #screen { width: auto; height: auto; max-width: none; max-height: none; object-fit: none; }
+
+  #hud {
+    position: fixed; top: 14px; right: 14px; display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px;
+    background: rgba(12, 15, 19, .72); backdrop-filter: blur(10px);
+    transition: opacity .25s; user-select: none; z-index: 10;
+  }
+  #hud.idle { opacity: .02; }
+  #hud .meta { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px; padding: 3px 10px;
+    border-radius: 999px; font-size: 12px; font-weight: 600; letter-spacing: .04em;
+  }
+  .pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .pill.live { color: var(--ok); background: rgba(61, 220, 132, .12); }
+  .pill.wait { color: var(--warn); background: rgba(255, 176, 32, .12); }
+  .pill.off  { color: var(--err);  background: rgba(255, 93, 93, .12); }
+
+  button {
+    appearance: none; border: 1px solid var(--line); background: rgba(255, 255, 255, .04);
+    color: var(--fg); border-radius: 8px; padding: 5px 10px; font: inherit; cursor: pointer;
+  }
+  button:hover { background: rgba(255, 255, 255, .10); }
+  button.on { border-color: var(--ok); color: var(--ok); }
+  button:disabled { opacity: .4; cursor: default; }
+
+  #panel {
+    position: fixed; top: 62px; right: 14px; width: 292px; z-index: 11;
+    padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px;
+    background: rgba(12, 15, 19, .92); backdrop-filter: blur(10px);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  #panel.hide { display: none; }
+  #panel .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  #panel .lbl { color: var(--dim); font-size: 13px; }
+  #panel select {
+    background: #14181d; color: var(--fg); border: 1px solid var(--line);
+    border-radius: 8px; padding: 5px 8px; font: inherit; min-width: 158px;
+  }
+  #panel .note { color: var(--dim); font-size: 12px; line-height: 1.35; }
+  #panel button.wide { width: 100%; text-align: center; }
+
+  #overlay { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 5; }
+  #overlay.hide { display: none; }
+  #overlay .box {
+    padding: 14px 22px; border: 1px solid var(--line); border-radius: 12px;
+    background: rgba(12, 15, 19, .82); color: var(--dim);
+    text-align: center; max-width: min(560px, 86vw);
+  }
+  #overlay .box strong { color: var(--fg); display: block; margin-bottom: 4px; }
+
+  /* Server-Info (schreibgeschützt, claude3 §2.2) */
+  #infobar {
+    position: fixed; left: 14px; bottom: 14px; z-index: 10;
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 10px; border: 1px solid var(--line); border-radius: 12px;
+    background: rgba(12, 15, 19, .72); backdrop-filter: blur(10px);
+    transition: opacity .25s; user-select: none;
+  }
+  body.fs-idle #infobar { opacity: .02; pointer-events: none; }
+  /* Prio-1: UI blendet 5 s nach dem ersten Bild auf 2 % Opazität aus (verhindert Compositor-Freeze auf Android Tab A8) */
+  body.ui-autohide #hud, body.ui-autohide #infobar { opacity: .02; pointer-events: none; transition: opacity .4s; }
+  #infobar .meta {
+    color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46vw;
+  }
+  #infoPanel {
+    position: fixed; left: 14px; bottom: 58px; width: 340px; z-index: 11;
+    max-height: calc(100vh - 120px); overflow: auto;
+    padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px;
+    background: rgba(12, 15, 19, .92); backdrop-filter: blur(10px);
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  #infoPanel.hide { display: none; }
+  #infoPanel .row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  #infoPanel .lbl { color: var(--dim); font-size: 13px; white-space: nowrap; }
+  #infoPanel .val { font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
+  #infoPanel .note { color: var(--dim); font-size: 12px; line-height: 1.35; }
+  #infoPanel .note.warn { color: var(--warn); }
+  #infoPanel .note:empty { display: none; }
+  #infoPanel a { color: var(--fg); }
+
+  body.fs-idle #stage { cursor: none; }
+</style>
+</head>
+<body>
+
+<div id="stage" title="Doppelklick: Vollbild">
+  <canvas id="screen" width="1920" height="1080"></canvas>
+</div>
+
+<div id="hud">
+  <span id="pill" class="pill off">OFFLINE</span>
+  <span id="meta" class="meta">–</span>
+  <button id="btnCfg" title="Einstellungen (Qualität, FPS, Auflösung)">⚙</button>
+  <button id="btnFit" title="Fit / 1:1 (Z)">1:1</button>
+  <button id="btnStretch" title="Seitenverhältnis ignorieren / Strecken (S)">Stretch</button>
+  <button id="btnFs" title="Vollbild (F)">⛶</button>
+</div>
+
+<div id="panel" class="hide">
+  <div class="row"><span class="lbl">Gerät</span><span id="devInfo" class="note"></span></div>
+  <label class="row"><span class="lbl">Bildrate</span>
+    <select id="setFps">
+      <option value="60">60 fps</option>
+      <option value="30">30 fps</option>
+    </select>
+  </label>
+  <label class="row"><span class="lbl">Qualität</span>
+    <select id="setRate">
+      <option value="1000">Sparsam · 1 Mbit/s</option>
+      <option value="5000">Niedrig · 5 Mbit/s</option>
+      <option value="10000">Mittel · 10 Mbit/s</option>
+      <option value="20000">Hoch · 20 Mbit/s</option>
+      <option value="50000">Max · 50 Mbit/s</option>
+    </select>
+  </label>
+  <label class="row"><span class="lbl">Auflösung</span>
+    <select id="setScale">
+      <optgroup label="Relativ zur Quelle">
+        <option value="1">100 % (nativ)</option>
+        <option value="0.75">75 %</option>
+        <option value="0.5">50 %</option>
+      </optgroup>
+      <optgroup label="Fest (Encoder-Ziel)">
+        <option value="1920x1080">1080p · 1920×1080</option>
+        <option value="1920x1200">1200p · 1920×1200</option>
+        <option value="1280x720">720p · 1280×720</option>
+        <option value="854x480">480p · 854×480</option>
+        <option value="640x360">360p · 640×360</option>
+      </optgroup>
+    </select>
+  </label>
+  <label class="row"><span class="lbl">UI ausblenden (2 %)</span>
+    <input id="setAutoHide" type="checkbox">
+  </label>
+  <div id="effInfo" class="note">–</div>
+  <button id="btnReset" class="wide">Geräte-Standard</button>
+</div>
+
+<div id="overlay">
+  <div class="box"><strong id="ovTitle">Verbinde…</strong><span id="ovText"></span></div>
+</div>
+
+<div id="infobar">
+  <button id="btnInfo" title="Server-Info (schreibgeschützt)">ℹ</button>
+  <span id="infoSummary" class="meta">n/a</span>
+</div>
+
+<div id="infoPanel" class="hide">
+  <div class="row"><span class="lbl">URL</span><span id="stUrl" class="val">n/a</span></div>
+  <div class="row"><span class="lbl">Host/IP</span><span id="stHost" class="val">n/a</span></div>
+  <div class="row"><span class="lbl">Port</span><span id="stPort" class="val">n/a</span></div>
+  <div class="row"><span class="lbl">TLS</span><span id="stTls" class="val">n/a</span></div>
+  <div class="row"><span class="lbl">Listener</span><span id="stListener" class="val">n/a</span></div>
+  <div class="row"><span class="lbl">Clients</span><span id="stClients" class="val">n/a</span></div>
+  <div class="row"><span class="lbl">Encoder</span><span id="stEncoder" class="val">n/a</span></div>
+  <div class="row"><span class="lbl">Auflösung</span><span id="stRes" class="val">n/a</span></div>
+  <div class="row"><span class="lbl">fps</span><span id="stFps" class="val">n/a</span></div>
+  <div class="row"><span class="lbl">Frames gesendet</span><span id="stSent" class="val">n/a</span></div>
+  <div class="row"><span class="lbl">Frames verworfen</span><span id="stDropped" class="val">n/a</span></div>
+  <div id="stNote" class="note"></div>
+  <div id="stHint" class="note">CA-Zertifikat für andere Geräte: <a href="/ca.crt">/ca.crt</a></div>
+  <div class="note">Schreibgeschützt – Server-Einstellungen werden hier nicht geändert (Phase 1).</div>
+</div>
+
+<script>
+"use strict";
+
+const $ = (s) => document.querySelector(s);
+const stage = $("#stage");
+const canvas = $("#screen");
+const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+const pill = $("#pill");
+const meta = $("#meta");
+const overlay = $("#overlay");
+const ovTitle = $("#ovTitle");
+const ovText = $("#ovText");
+const btnFit = $("#btnFit");
+const btnStretch = $("#btnStretch");
+const btnFs = $("#btnFs");
+const panel = $("#panel");
+const btnCfg = $("#btnCfg");
+const selFps = $("#setFps");
+const selRate = $("#setRate");
+const selScale = $("#setScale");
+const effInfo = $("#effInfo");
+const devInfo = $("#devInfo");
+const btnReset = $("#btnReset");
+
+const params = new URLSearchParams(location.search);
+// Token: aus der URL, sonst (PWA-Start vom Homescreen ohne ?token) aus dem lokalen Speicher.
+let token = params.get("token");
+try {
+  if (token) localStorage.setItem("httpscreen.token", token);
+  else token = localStorage.getItem("httpscreen.token");
+} catch (_) {}
+
+let ws = null;
+let decoder = null;
+let codec = null;
+let width = 0, height = 0;
+let live = false;
+let retryMs = 500;
+let retryTimer = null;
+let fpsCount = 0;
+let fpsValue = 0;
+let kbps = 0;
+let lastFrameAt = 0;
+let helloInfo = null;
+
+/* ---------- Gerät & Einstellungen (pro Gerät im localStorage) ---------- */
+
+const STORE_KEY = "httpscreen.settings.v1";
+const DEVICE_DEFAULTS = {
+  desktop: { fps: 60, bitrateKbps: 20000, scale: 1, width: 0, height: 0 },
+  tablet:  { fps: 60, bitrateKbps: 10000, scale: 1, width: 0, height: 0 },
+  phone:   { fps: 60, bitrateKbps: 5000,  scale: 1, width: 0, height: 0 },
+};
+const DEVICE_LABEL = { desktop: "Desktop / Laptop", tablet: "Tablet", phone: "Smartphone" };
+
+function detectDevice() {
+  const ua = navigator.userAgent || "";
+  const coarse = matchMedia("(pointer: coarse)").matches ||
+    ((navigator.maxTouchPoints || 0) > 0 && /Android|iPad|iPhone|Mobile/i.test(ua));
+  if (!coarse) return "desktop";
+  if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1)) return "tablet";
+  if (/Android/i.test(ua)) return /Mobile/i.test(ua) ? "phone" : "tablet";
+  if (/iPhone|iPod/i.test(ua)) return "phone";
+  return Math.min(screen.width, screen.height) >= 600 ? "tablet" : "phone";
+}
+
+const device = detectDevice();
+
+let savedPrefs = null;
+try {
+  const v = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
+  if (v && typeof v === "object") {
+    const w = Math.round(Number(v.width) || 0), h = Math.round(Number(v.height) || 0);
+    const fixed = w >= 160 && h >= 160;
+    savedPrefs = {
+      fps: Number(v.fps) === 30 ? 30 : 60,
+      bitrateKbps: Math.max(1000, Math.round(Number(v.bitrateKbps) || DEVICE_DEFAULTS[device].bitrateKbps)),
+      scale: fixed ? 1 : ([1, 0.75, 0.5].includes(Number(v.scale)) ? Number(v.scale) : 1),
+      width: fixed ? w : 0,
+      height: fixed ? h : 0,
+    };
+  }
+} catch (_) { /* localStorage gesperrt → Geräte-Defaults */ }
+
+function currentPrefs() { return savedPrefs || DEVICE_DEFAULTS[device]; }
+
+function syncPanel() {
+  const p = currentPrefs();
+  selFps.value = String(p.fps);
+  selRate.value = String(p.bitrateKbps);
+  if (selRate.selectedIndex < 0) {
+    const opts = [...selRate.options].map((o) => Number(o.value));
+    const nearest = opts.reduce((a, b) => (Math.abs(b - p.bitrateKbps) < Math.abs(a - p.bitrateKbps) ? b : a), opts[0]);
+    selRate.value = String(nearest);
+  }
+  selScale.value = (p.width && p.height) ? (p.width + "x" + p.height) : String(p.scale);
+  if (selScale.selectedIndex < 0) selScale.value = "1";
+  devInfo.textContent = DEVICE_LABEL[device] + (savedPrefs ? " · gespeichert" : " · Standard");
+  btnReset.disabled = !savedPrefs;
+}
+
+function updateEffInfo(hello) {
+  if (!hello) return;
+  const mbit = (hello.bitrateKbps / 1000).toFixed(hello.bitrateKbps % 1000 ? 1 : 0);
+  effInfo.textContent = "Encoder: " + hello.width + "×" + hello.height + " · " + hello.fps +
+    " fps · " + mbit + " Mbit/s" + (hello.maxBitrateKbps ? " (max " + hello.maxBitrateKbps / 1000 + ")" : "");
+}
+
+function sendConfig() {
+  if (!ws || ws.readyState !== 1) return;
+  const p = currentPrefs();
+  ws.send(JSON.stringify({ type: "config", fps: p.fps, bitrateKbps: p.bitrateKbps,
+    scale: p.scale, width: p.width || 0, height: p.height || 0 }));
+}
+
+function onSettingChange() {
+  const rv = selScale.value;
+  const m = /^(\d+)x(\d+)$/.exec(rv);
+  const width = m ? Number(m[1]) : 0;
+  const height = m ? Number(m[2]) : 0;
+  savedPrefs = {
+    fps: Number(selFps.value),
+    bitrateKbps: Number(selRate.value),
+    scale: width ? 1 : Number(rv),
+    width,
+    height,
+  };
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(savedPrefs)); } catch (_) {}
+  syncPanel();
+  sendConfig();
+}
+
+selFps.addEventListener("change", onSettingChange);
+selRate.addEventListener("change", onSettingChange);
+selScale.addEventListener("change", onSettingChange);
+
+btnReset.addEventListener("click", () => {
+  savedPrefs = null;
+  try { localStorage.removeItem(STORE_KEY); } catch (_) {}
+  syncPanel();
+  sendConfig();
+});
+
+btnCfg.addEventListener("click", () => {
+  const open = !panel.classList.toggle("hide");
+  btnCfg.classList.toggle("on", open);
+  if (open) { syncPanel(); updateEffInfo(helloInfo); }
+});
+
+addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    panel.classList.add("hide");
+    btnCfg.classList.remove("on");
+    infoPanel.classList.add("hide");
+    btnInfo.classList.remove("on");
+  }
+});
+
+syncPanel();
+
+/* ---------- Server-Info (schreibgeschützt, /status, claude3 §2.2) ---------- */
+
+const btnInfo = $("#btnInfo");
+const infoPanel = $("#infoPanel");
+const infoSummary = $("#infoSummary");
+const stUrl = $("#stUrl");
+const stHost = $("#stHost");
+const stPort = $("#stPort");
+const stTls = $("#stTls");
+const stListener = $("#stListener");
+const stClients = $("#stClients");
+const stEncoder = $("#stEncoder");
+const stRes = $("#stRes");
+const stFps = $("#stFps");
+const stSent = $("#stSent");
+const stDropped = $("#stDropped");
+const stNote = $("#stNote");
+const stHint = $("#stHint");
+const statusValueEls = [stTls, stListener, stClients, stEncoder, stRes, stFps, stSent, stDropped];
+
+const STATUS_POLL_MS = 2000;
+const STATUS_FAIL_POLL_MS = 10000;   // gedrosselt, wenn der Server nicht erreichbar ist
+const NA = "n/a";
+let statusTimer = null;
+let statusFails = 0;
+let statusStopped = false;        // 401 oder file:// → kein Weiter-Pollen
+let usingHealthFallback = false;  // /status fehlt → Minimalwerte aus /health
+
+function txt(v) {
+  return (v === undefined || v === null || v === "") ? NA : String(v);
+}
+
+function onOff(v) {
+  return (v === undefined || v === null) ? NA : (v ? "an" : "aus");
+}
+
+function activeInactive(v) {
+  return (v === undefined || v === null) ? NA : (v ? "aktiv" : "inaktiv");
+}
+
+function localPort() {
+  return location.port || (location.protocol === "https:" ? "443" : "80");
+}
+
+/* ---------- Client-Counter (Prio-1): n/max via clientinfo-Message des Servers ---------- */
+let clientInfo = null;
+
+function renderClientInfo() {
+  if (!clientInfo) return;
+  stClients.textContent = clientInfo.position + "/" + clientInfo.maxClients;
+}
+
+function renderSummary(s) {
+  const parts = [];
+  if (s.tls !== undefined && s.tls !== null) parts.push("TLS " + onOff(s.tls));
+  if (s.clients !== undefined && s.clients !== null) {
+    const cTxt = clientInfo ? (clientInfo.position + "/" + clientInfo.maxClients) : txt(s.clients);
+    parts.push(cTxt + " Client" + (s.clients === 1 ? "" : "s"));
+  }
+  if (s.encoderActive !== undefined && s.encoderActive !== null) parts.push("Encoder " + activeInactive(s.encoderActive));
+  if (s.width && s.height) parts.push(s.width + "×" + s.height + ((s.fps !== undefined && s.fps !== null) ? " @ " + s.fps + " fps" : ""));
+  infoSummary.textContent = parts.length ? parts.join(" · ") : NA;
+}
+
+function setFields(s) {
+  stUrl.textContent = location.origin || NA;
+  stHost.textContent = txt(s.host || s.hostname || location.hostname);
+  stPort.textContent = txt(s.port || localPort());
+  stTls.textContent = onOff(s.tls);
+  stListener.textContent = activeInactive(s.listenerActive);
+  stClients.textContent = clientInfo ? (clientInfo.position + "/" + clientInfo.maxClients) : txt(s.clients);
+  stEncoder.textContent = activeInactive(s.encoderActive);
+  stRes.textContent = (s.width && s.height) ? s.width + "×" + s.height : NA;
+  stFps.textContent = txt(s.fps);
+  stSent.textContent = txt(s.framesSent);
+  stDropped.textContent = txt(s.framesDropped);
+  stHint.style.display = (s.tls === false) ? "none" : "";
+  renderSummary(s);
+}
+
+function markStatusUnavailable() {
+  statusFails++;
+  for (const el of statusValueEls) el.textContent = NA;
+  stHint.style.display = "";
+  if (statusFails >= 3 && !stNote.classList.contains("warn")) {
+    stNote.textContent = "Server nicht erreichbar – erneuter Versuch alle " + (STATUS_FAIL_POLL_MS / 1000) + " s.";
+  }
+  infoSummary.textContent = NA;
+}
+
+function onUnauthorized() {
+  statusStopped = true;
+  if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
+  for (const el of statusValueEls) el.textContent = NA;
+  stNote.classList.add("warn");
+  stNote.textContent = "Token nötig oder ungültig (401). Seite mit korrekter URL inkl. ?token=… neu laden.";
+  infoSummary.textContent = "Token nötig/ungültig";
+}
+
+function tokenQuery() {
+  return token ? "?token=" + encodeURIComponent(token) : "";
+}
+
+async function fetchJson(path) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    // Token als Header UND Query (WS nutzt ?token=) – Wert niemals loggen/anzeigen.
+    const headers = token ? { "X-httpscreen-token": token } : {};
+    return await fetch(path + tokenQuery(), {
+      headers,
+      cache: "no-store",
+      credentials: "omit",
+      signal: ctrl.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function pollStatus() {
+  if (statusStopped) return;
+  if (document.hidden) return;
+  if (!location.host) {
+    // Seite z. B. als Datei geöffnet → keine Serverdaten, nicht pollen.
+    stNote.textContent = "Seite nicht über den httpscreen-Server geöffnet – keine Serverdaten verfügbar.";
+    infoSummary.textContent = NA;
+    statusStopped = true;
+    if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
+    return;
+  }
+  try {
+    let res = await fetchJson("/status");
+    if (res.status === 401 || res.status === 403) { onUnauthorized(); return; }
+    let data = null;
+    if (res.status === 404 || res.status === 501) {
+      // Älterer Server ohne /status → /health als Minimal-Fallback (nur Clients/TLS/Frames).
+      res = await fetchJson("/health");
+      if (res.status === 401 || res.status === 403) { onUnauthorized(); return; }
+      if (!res.ok) { markStatusUnavailable(); return; }
+      data = await res.json();
+      if (data && data.framesSent === undefined && data.frames !== undefined) data.framesSent = data.frames;
+      usingHealthFallback = true;
+    } else if (res.ok) {
+      data = await res.json();
+      usingHealthFallback = false;
+    } else {
+      markStatusUnavailable();
+      return;
+    }
+    statusFails = 0;
+    stNote.classList.remove("warn");
+    stNote.textContent = usingHealthFallback
+      ? "Server bietet kein /status – nur /health-Werte (Clients, TLS, Frames)."
+      : "";
+    setFields(data || {});
+  } catch (_) {
+    // bewusst leise (kein Spam): UI zeigt n/a, der nächste Poll läuft automatisch.
+    markStatusUnavailable();
+  }
+  if (!statusStopped) schedulePoll();
+}
+
+function schedulePoll() {
+  if (statusTimer) clearInterval(statusTimer);
+  statusTimer = setInterval(pollStatus, statusFails >= 3 ? STATUS_FAIL_POLL_MS : STATUS_POLL_MS);
+}
+
+btnInfo.addEventListener("click", () => {
+  const open = !infoPanel.classList.toggle("hide");
+  btnInfo.classList.toggle("on", open);
+});
+
+// URL/Host/Port sind clientseitig bekannt – auch ohne /status sofort anzeigen.
+stUrl.textContent = location.origin || NA;
+stHost.textContent = location.hostname || NA;
+stPort.textContent = location.port ? location.port : (location.protocol === "https:" ? "443" : "80");
+if (token) stNote.textContent = "Token aus der URL wird zur Auth übermittelt (nicht angezeigt).";
+
+pollStatus();
+schedulePoll();
+
+/* ---------- Status / UI ---------- */
+
+function setStatus(state, label) {
+  pill.className = "pill " + state;
+  pill.textContent = label;
+}
+
+function showOverlay(title, text) {
+  ovTitle.textContent = title;
+  ovText.textContent = text || "";
+  overlay.classList.remove("hide");
+}
+
+function hideOverlay() {
+  overlay.classList.add("hide");
+}
+
+function updateMeta() {
+  if (!width || !height) return;
+  const mbit = (kbps / 1000).toFixed(1);
+  meta.textContent = width + "×" + height + " · " + fpsValue + " fps · " + mbit + " Mbit/s";
+}
+
+/* ---------- Decoder ---------- */
+
+function ensureDecoder(hello) {
+  const same = decoder && codec === hello.codec && width === hello.width &&
+    height === hello.height && decoder.state !== "closed";
+  if (same) return;
+
+  const hadStream = !!codec;
+  if (decoder) {
+    try { decoder.close(); } catch (_) {}
+    decoder = null;
+  }
+  if (!("VideoDecoder" in window)) {
+    throw new Error("WebCodecs (VideoDecoder) wird von diesem Browser nicht unterstützt. Bitte aktuelles Chrome/Edge/Firefox nutzen.");
+  }
+
+  if (hadStream) {
+    // Stream wurde umkonfiguriert (Auflösung/Codec) → auf Keyframe warten
+    live = false;
+    setStatus("wait", "WARTE");
+    showOverlay("Stream wird umgestellt…", hello.width + "×" + hello.height + " @ " + hello.fps + " fps");
+  }
+
+  decoder = new VideoDecoder({
+    output: onFrame,
+    error: (e) => {
+      // Asynchroner Decoder-Fehler: zuruecksetzen und auf das naechste Keyframe warten.
+      // KEIN ws.close() mehr — das war der Reconnect-Loop ("Verbindung getrennt"-Sturm),
+      // weil unser erster IDR ohne in-band SPS/PPS kommt (AMF-Luecke, siehe todo P0).
+      console.error("decoder error", e);
+      try { decoder.reset(); } catch (_) {}
+    },
+  });
+  decoder.configure({
+    codec: hello.codec,
+    optimizeForLatency: true,
+    hardwareAcceleration: "prefer-hardware",
+    avc: { format: "annexb" },
+  });
+
+  codec = hello.codec;
+  width = hello.width;
+  height = hello.height;
+  fpsValue = 0;
+  updateMeta();
+}
+
+let pendingFrame = null;
+let rafScheduled = false;
+
+const chkAutoHide = $("#setAutoHide");
+const AUTOHIDE_KEY = "httpscreen.autoHide";
+let autoHideUi = false;
+try {
+  autoHideUi = localStorage.getItem(AUTOHIDE_KEY) === "1";
+} catch (_) {}
+chkAutoHide.checked = autoHideUi;
+chkAutoHide.addEventListener("change", () => {
+  autoHideUi = chkAutoHide.checked;
+  try { localStorage.setItem(AUTOHIDE_KEY, autoHideUi ? "1" : "0"); } catch (_) {}
+  if (autoHideUi && live) scheduleUiHide();
+  else {
+    if (uiHideTimer) clearTimeout(uiHideTimer);
+    document.body.classList.remove("ui-autohide");
+  }
+});
+
+function renderPendingFrame() {
+  rafScheduled = false;
+  if (!pendingFrame) return;
+  const frame = pendingFrame;
+  pendingFrame = null;
+  if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+    canvas.width = frame.displayWidth;
+    canvas.height = frame.displayHeight;
+  }
+  ctx.drawImage(frame, 0, 0);
+  frame.close();
+}
+
+function onFrame(frame) {
+  if (pendingFrame) pendingFrame.close();
+  pendingFrame = frame;
+  if (!rafScheduled) {
+    rafScheduled = true;
+    requestAnimationFrame(renderPendingFrame);
+  }
+
+  fpsCount++;
+  lastFrameAt = performance.now();
+
+  if (!live) {
+    live = true;
+    hideOverlay();
+    setStatus("live", "LIVE");
+    scheduleUiHide();
+  }
+}
+
+/* ---------- Prio-1: UI-Ausblendung (5 s nach Bild; Interaktion blendet ein, touch-faehig) ---------- */
+let uiHideTimer = null;
+function scheduleUiHide() {
+  if (uiHideTimer) clearTimeout(uiHideTimer);
+  document.body.classList.remove("ui-autohide");
+  if (!autoHideUi) return;
+  uiHideTimer = setTimeout(() => document.body.classList.add("ui-autohide"), 5000);
+}
+for (const ev of ["mousemove", "touchstart", "keydown"]) {
+  addEventListener(ev, () => { if (live) scheduleUiHide(); }, { passive: true });
+}
+
+/* ---------- WebSocket ---------- */
+
+function wsUrl() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const q = token ? "?token=" + encodeURIComponent(token) : "";
+  return proto + "//" + location.host + "/ws" + q;
+}
+
+function connect() {
+  clearTimeout(retryTimer);
+  retryTimer = null;
+
+  if (!location.host) {
+    setStatus("off", "OFFLINE");
+    showOverlay("Falscher Aufruf", "Bitte die Seite über http://<host>:9900 öffnen, nicht als Datei.");
+    return;
+  }
+
+  setStatus("wait", "VERBINDE");
+  showOverlay("Verbinde…", wsUrl());
+  live = false;
+
+  ws = new WebSocket(wsUrl());
+  ws.binaryType = "arraybuffer";
+
+  ws.onopen = () => {
+    retryMs = 500;
+    setStatus("wait", "WARTE");
+    showOverlay("Warte auf Stream…", "Der Host startet den Stream beim ersten Keyframe.");
+    sendConfig();
+  };
+
+  ws.onclose = () => {
+    live = false;
+    setStatus("off", "OFFLINE");
+    showOverlay("Verbindung getrennt", "Neuversuch in " + (retryMs / 1000).toFixed(1) + " s …");
+    scheduleReconnect();
+  };
+
+  ws.onerror = () => { /* close folgt */ };
+
+  ws.onmessage = (ev) => {
+    if (typeof ev.data === "string") {
+      let m;
+      try { m = JSON.parse(ev.data); } catch (_) { return; }
+
+      if (m.type === "hello") {
+        helloInfo = m;
+        updateEffInfo(m);
+        try {
+          ensureDecoder(m);
+        } catch (e) {
+          showOverlay("Codec-Fehler", String((e && e.message) || e));
+          if (ws) ws.close();
+        }
+      } else if (m.type === "clientinfo") {
+        clientInfo = m;
+        renderClientInfo();
+        if (!m.streaming) {
+          showOverlay("Server voll", "Du bist Client " + m.position + "/" + m.maxClients + " (Ueberlauf) — keine Frames.");
+        }
+      } else if (m.type === "stats") {
+        kbps = m.kbps || 0;
+        if (typeof m.fps === "number" && m.fps > 0) fpsValue = Math.round(m.fps);
+        updateMeta();
+      }
+      return;
+    }
+
+    const buf = new Uint8Array(ev.data);
+    if (buf.length < 5 || !decoder || decoder.state !== "configured") return;
+
+    const flags = buf[0];
+    const au = buf.subarray(4);
+    try {
+      decoder.decode(new EncodedVideoChunk({
+        type: (flags & 1) ? "key" : "delta",
+        timestamp: Math.round(performance.now() * 1000),
+        data: au,
+      }));
+    } catch (e) {
+      // NICHT die Verbindung schliessen: ein Keyframe ohne in-band SPS/PPS (AMF liefert
+      // SPS/PPS nicht in jedem IDR) wirft hier eine DataError, der Decoder erholt sich
+      // aber beim naechsten IDR selbst (~2 s). Ein ws.close() hiess frueher: Reconnect-
+      // Sturm -> Seite wirkte offline, obwohl der Stream lief.
+      console.warn("Frame uebersprungen (Decoder):", (e && e.message) || e);
+    }
+  };
+}
+
+function scheduleReconnect() {
+  retryTimer = setTimeout(connect, retryMs);
+  retryMs = Math.min(retryMs * 2, 5000);
+}
+
+/* ---------- HUD / Vollbild ---------- */
+
+function isFullscreen() { return !!document.fullscreenElement; }
+
+function toggleFullscreen() {
+  if (isFullscreen()) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+}
+
+function toggleFit() {
+  document.body.classList.remove("stretch");
+  btnStretch.classList.remove("on");
+  const actual = document.body.classList.toggle("actual");
+  btnFit.classList.toggle("on", actual);
+  btnFit.textContent = actual ? "Fit" : "1:1";
+}
+
+function toggleStretch() {
+  document.body.classList.remove("actual");
+  btnFit.classList.remove("on");
+  btnFit.textContent = "1:1";
+  const st = document.body.classList.toggle("stretch");
+  btnStretch.classList.toggle("on", st);
+}
+
+btnFs.addEventListener("click", toggleFullscreen);
+btnFit.addEventListener("click", toggleFit);
+btnStretch.addEventListener("click", toggleStretch);
+stage.addEventListener("dblclick", toggleFullscreen);
+document.addEventListener("fullscreenchange", wake);
+
+addEventListener("keydown", (e) => {
+  if (e.target instanceof HTMLSelectElement) return;
+  if (e.key === "f" || e.key === "F") toggleFullscreen();
+  if (e.key === "z" || e.key === "Z") toggleFit();
+  if (e.key === "s" || e.key === "S") toggleStretch();
+});
+
+let idleTimer = null;
+function wake() {
+  document.body.classList.remove("fs-idle");
+  $("#hud").classList.remove("idle");
+  clearTimeout(idleTimer);
+  if (autoHideUi && isFullscreen()) {
+    idleTimer = setTimeout(() => {
+      document.body.classList.add("fs-idle");
+      $("#hud").classList.add("idle");
+      panel.classList.add("hide");
+      btnCfg.classList.remove("on");
+      infoPanel.classList.add("hide");
+      btnInfo.classList.remove("on");
+    }, 2200);
+  }
+}
+addEventListener("mousemove", wake);
+addEventListener("touchstart", wake, { passive: true });
+
+/* ---------- Stats ---------- */
+
+setInterval(() => {
+  fpsValue = fpsCount;
+  fpsCount = 0;
+  if (live && performance.now() - lastFrameAt > 2500) {
+    live = false;
+    setStatus("wait", "WARTE");
+  }
+  updateMeta();
+}, 1000);
+
+/* ---------- PWA: Service Worker + Bildschirm wach halten ---------- */
+
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
+let wakeLock = null;
+async function keepAwake() {
+  try {
+    if ("wakeLock" in navigator && document.visibilityState === "visible" && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener("release", () => { wakeLock = null; });
+    }
+  } catch (_) { wakeLock = null; }
+}
+document.addEventListener("visibilitychange", keepAwake);
+window.addEventListener("pointerdown", keepAwake, { once: true });   // Fallback: manche Browser wollen eine Geste
+keepAwake();
+
+/* ---------- Start ---------- */
+
+if ("VideoDecoder" in window) {
+  connect();
+} else if (!window.isSecureContext) {
+  setStatus("off", "OFFLINE");
+  showOverlay("HTTPS (Secure Context) nötig",
+    "WebCodecs/VideoDecoder gibt es nur über HTTPS oder localhost – über http://" + location.host +
+    " blendet Chrome es aus. Lösung: CA-Zertifikat (httpscreen-ca.crt, auf dem Host unter /ca.crt) " +
+    "auf dem Gerät installieren und https://" + location.host + " öffnen. Alternativ: " +
+    "chrome://flags/#unsafely-treat-insecure-origin-as-secure → " + location.origin + " eintragen.");
+} else {
+  setStatus("off", "OFFLINE");
+  showOverlay("Browser nicht kompatibel",
+    "Dieser Browser unterstützt kein WebCodecs/H.264 (zu alt?). Bitte aktuelles Chrome, Edge oder Firefox nutzen.");
+}
+</script>
+</body>
+</html>
