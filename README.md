@@ -42,6 +42,14 @@ WSS with WebCodecs; the HUD shows the actual encoder resolution.
 |--------------------------|-----------------------------|
 | ![Virtual monitor in Windows display settings](docs/images/virtual-display-settings.png) | ![Browser client streaming the virtual monitor](docs/images/client-live.png) |
 
+The adapter also shows up in Device Manager under "Display adapters" as
+`httpScreen(9900)`:
+
+![Device Manager showing the httpScreen display adapter](docs/images/device-manager.png)
+
+Short demo video (tablet as the client, ~21 s):
+[https://youtu.be/OwdfQdbkp-Y](https://youtu.be/OwdfQdbkp-Y)
+
 ## Features
 
 - Virtual monitor with configurable modes from `option.txt`
