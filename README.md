@@ -47,8 +47,10 @@ The adapter also shows up in Device Manager under "Display adapters" as
 
 ![Device Manager showing the httpScreen display adapter](docs/images/device-manager.png)
 
-Short demo video (tablet as the client, ~21 s):
-[https://youtu.be/OwdfQdbkp-Y](https://youtu.be/OwdfQdbkp-Y)
+Short demo video (tablet as the client, ~21 s) - click the image to watch it
+on YouTube:
+
+[![Demo video: tablet streaming the virtual monitor](docs/images/demo-video-thumb.png)](https://youtu.be/OwdfQdbkp-Y)
 
 ## Features
 
